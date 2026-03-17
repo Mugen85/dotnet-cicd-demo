@@ -2,8 +2,8 @@
 
 > **Repo companion** dell'articolo: *"Da zero alla pipeline professionale: GitHub Actions + CI/CD con ASP.NET Core"*
 
-[![CI](https://github.com/YOUR_USERNAME/dotnet-cicd-demo/actions/workflows/ci.yml/badge.svg)](https://github.com/YOUR_USERNAME/dotnet-cicd-demo/actions/workflows/ci.yml)
-[![CD](https://github.com/YOUR_USERNAME/dotnet-cicd-demo/actions/workflows/cd.yml/badge.svg)](https://github.com/YOUR_USERNAME/dotnet-cicd-demo/actions/workflows/cd.yml)
+[![CI](https://github.com/Mugen85/dotnet-cicd-demo/actions/workflows/ci.yml/badge.svg)](https://github.com/Mugen85/dotnet-cicd-demo/actions/workflows/ci.yml)
+[![CD](https://github.com/Mugen85/dotnet-cicd-demo/actions/workflows/cd.yml/badge.svg)](https://github.com/Mugen85/dotnet-cicd-demo/actions/workflows/cd.yml)
 
 > **Stack:** .NET 10 LTS · ASP.NET Core Minimal APIs · EF Core 10 · xUnit 2.9 · FluentAssertions 7
 
@@ -35,7 +35,7 @@ dotnet-cicd-demo/
 ## ⚡ Avvio rapido in locale
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/dotnet-cicd-demo.git
+git clone https://github.com/Mugen85/dotnet-cicd-demo.git
 cd dotnet-cicd-demo
 
 # Build
