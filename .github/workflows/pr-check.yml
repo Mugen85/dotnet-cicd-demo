@@ -1,0 +1,99 @@
+# ============================================================
+# PR Check — Feedback rapido sulle Pull Request
+# ============================================================
+# Scopo: fornire un feedback veloce (<2 min) su ogni PR.
+# Questo workflow è separato dalla CI completa per non
+# bloccare il developer in attesa del matrix build.
+#
+# Best practice: configura questo come "required status check"
+# in Settings > Branches > Branch protection rules.
+# ============================================================
+
+name: PR Check
+
+on:
+  pull_request:
+    branches: [main, develop]
+    # Trigger solo se cambiano file rilevanti
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - '*.sln'
+      - '.github/workflows/**'
+
+# Cancella runs in corso per la stessa PR (es: push force)
+# Evita di sprecare minuti di Actions su commit superati
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+env:
+  DOTNET_VERSION: '8.x'
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  pr-validation:
+    name: PR Validation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}
+          restore-keys: ${{ runner.os }}-nuget-
+
+      - name: Restore
+        run: dotnet restore TodoApi.sln
+
+      - name: Build (warnings as errors)
+        run: |
+          dotnet build TodoApi.sln \
+            --no-restore \
+            --configuration Release \
+            /p:TreatWarningsAsErrors=true
+
+      - name: Test (fast, no coverage)
+        run: |
+          dotnet test TodoApi.sln \
+            --no-build \
+            --configuration Release \
+            --verbosity minimal
+
+      # Controlla la formattazione del codice.
+      # Richiede: dotnet tool install -g dotnet-format
+      # e un file .editorconfig nel repo.
+      - name: Check code formatting
+        run: |
+          dotnet format TodoApi.sln --verify-no-changes --verbosity diagnostic
+        continue-on-error: true # Non bloccante: è un warning, non un errore
+
+      # Aggiunge un commento alla PR con il riepilogo
+      - name: PR summary comment
+        uses: marocchino/sticky-pull-request-comment@v2
+        if: always()
+        with:
+          header: pr-validation
+          message: |
+            ### PR Validation Result: ${{ job.status == 'success' && '✅ Passed' || '❌ Failed' }}
+
+            | Check | Status |
+            |---|---|
+            | Build | ${{ steps.build.outcome == 'success' && '✅' || '❌' }} |
+            | Tests | ${{ steps.test.outcome == 'success' && '✅' || '❌' }} |
+
+            Commit: `${{ github.sha }}`

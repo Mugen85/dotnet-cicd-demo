@@ -1,0 +1,96 @@
+# ============================================================
+# Reusable Workflow — dotnet-build-test
+# ============================================================
+# Scopo: workflow riutilizzabile che incapsula il pattern
+# "restore → build → test" per evitare duplicazioni (DRY).
+#
+# Utilizzo da altri workflow:
+#
+#   jobs:
+#     build:
+#       uses: ./.github/workflows/dotnet-build-test.yml
+#       with:
+#         dotnet-version: '8.x'
+#         solution: 'TodoApi.sln'
+#         run-coverage: true
+#       secrets: inherit
+# ============================================================
+
+name: Reusable — dotnet Build & Test
+
+on:
+  workflow_call:
+    inputs:
+      dotnet-version:
+        description: 'Versione .NET da usare'
+        required: false
+        default: '8.x'
+        type: string
+      solution:
+        description: 'Path della solution'
+        required: false
+        default: 'TodoApi.sln'
+        type: string
+      configuration:
+        description: 'Build configuration (Debug/Release)'
+        required: false
+        default: 'Release'
+        type: string
+      run-coverage:
+        description: 'Raccogliere il coverage?'
+        required: false
+        default: false
+        type: boolean
+    outputs:
+      test-outcome:
+        description: 'Esito dei test (success/failure)'
+        value: ${{ jobs.build-test.outputs.test-outcome }}
+
+jobs:
+  build-test:
+    name: Build & Test (.NET ${{ inputs.dotnet-version }})
+    runs-on: ubuntu-latest
+    outputs:
+      test-outcome: ${{ steps.test.outcome }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET ${{ inputs.dotnet-version }}
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+
+      - name: Cache NuGet
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}
+          restore-keys: ${{ runner.os }}-nuget-
+
+      - name: Restore
+        run: dotnet restore ${{ inputs.solution }}
+
+      - name: Build
+        run: |
+          dotnet build ${{ inputs.solution }} \
+            --no-restore \
+            --configuration ${{ inputs.configuration }}
+
+      - name: Test (senza coverage)
+        id: test
+        if: ${{ !inputs.run-coverage }}
+        run: |
+          dotnet test ${{ inputs.solution }} \
+            --no-build \
+            --configuration ${{ inputs.configuration }}
+
+      - name: Test (con coverage)
+        id: test-coverage
+        if: ${{ inputs.run-coverage }}
+        run: |
+          dotnet test ${{ inputs.solution }} \
+            --no-build \
+            --configuration ${{ inputs.configuration }} \
+            --collect:"XPlat Code Coverage" \
+            --results-directory ./TestResults

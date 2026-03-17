@@ -1,0 +1,201 @@
+# ============================================================
+# CD — Continuous Deployment
+# ============================================================
+# Scopo: deployare su Azure App Service al merge su main.
+#
+# Flusso:
+#   main merge → Build & Publish → Deploy su Staging
+#               → Smoke Test su Staging
+#               → Approval manuale
+#               → Promozione a Production
+#
+# Prerequisiti (secrets da configurare in Settings > Secrets):
+#   AZURE_WEBAPP_PUBLISH_PROFILE_STAGING   → scaricabile dal portale Azure
+#   AZURE_WEBAPP_PUBLISH_PROFILE_PROD      → scaricabile dal portale Azure
+#
+# Prerequisiti (variables da configurare in Settings > Variables):
+#   AZURE_WEBAPP_NAME_STAGING    → es. "todo-api-staging"
+#   AZURE_WEBAPP_NAME_PROD       → es. "todo-api-prod"
+# ============================================================
+
+name: CD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: # Permette il trigger manuale dalla UI di GitHub
+
+permissions:
+  contents: read
+  deployments: write
+
+env:
+  DOTNET_VERSION: '10.x'
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  # ----------------------------------------------------------
+  # JOB 1: Build & Publish
+  # Produce l'artifact di deploy (cartella publish/).
+  # ----------------------------------------------------------
+  build:
+    name: Build & Publish
+    runs-on: ubuntu-latest
+    outputs:
+      # Passa la versione dell'app agli step successivi
+      app-version: ${{ steps.version.outputs.version }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup .NET ${{ env.DOTNET_VERSION }}
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}
+          restore-keys: ${{ runner.os }}-nuget-
+
+      - name: Restore & Build
+        run: |
+          dotnet restore TodoApi.sln
+          dotnet build TodoApi.sln --no-restore --configuration Release
+
+      - name: Run tests (gate pre-deploy)
+        run: dotnet test TodoApi.sln --no-build --configuration Release
+
+      # dotnet publish: compila, ottimizza e raccoglie tutto in publish/
+      # --self-contained false: usa il runtime già installato sul server
+      - name: Publish application
+        run: |
+          dotnet publish src/TodoApi/TodoApi.csproj \
+            --configuration Release \
+            --output ./publish \
+            --no-build
+
+      # Calcola una versione basata su data + SHA del commit
+      - name: Set app version
+        id: version
+        run: |
+          VERSION="$(date +'%Y%m%d')-${GITHUB_SHA::7}"
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "Deploying version: $VERSION"
+
+      # Carica l'artifact per renderlo disponibile agli job successivi.
+      # Gli artifact vengono eliminati automaticamente dopo 90 giorni.
+      - name: Upload deployment artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-publish-${{ steps.version.outputs.version }}
+          path: ./publish
+          retention-days: 7
+
+  # ----------------------------------------------------------
+  # JOB 2: Deploy su Staging
+  # ----------------------------------------------------------
+  deploy-staging:
+    name: Deploy → Staging
+    runs-on: ubuntu-latest
+    needs: build
+    environment:
+      name: staging
+      url: https://${{ vars.AZURE_WEBAPP_NAME_STAGING }}.azurewebsites.net
+
+    steps:
+      - name: Download deployment artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: app-publish-${{ needs.build.outputs.app-version }}
+          path: ./publish
+
+      - name: Deploy to Azure App Service (Staging)
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: ${{ vars.AZURE_WEBAPP_NAME_STAGING }}
+          publish-profile: ${{ secrets.AZURE_WEBAPP_PUBLISH_PROFILE_STAGING }}
+          package: ./publish
+
+  # ----------------------------------------------------------
+  # JOB 3: Smoke Test su Staging
+  # Verifica che il deployment sia andato a buon fine
+  # chiamando l'endpoint /health.
+  # ----------------------------------------------------------
+  smoke-test-staging:
+    name: Smoke Test (Staging)
+    runs-on: ubuntu-latest
+    needs: [build, deploy-staging]
+
+    steps:
+      - name: Wait for app to start
+        run: sleep 30
+
+      - name: Health check on Staging
+        run: |
+          URL="https://${{ vars.AZURE_WEBAPP_NAME_STAGING }}.azurewebsites.net/health"
+          echo "Checking: $URL"
+
+          # Riprova fino a 5 volte con 10s di pausa (l'app cold start può richiedere qualche secondo)
+          for i in {1..5}; do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$URL")
+            echo "Attempt $i — HTTP $STATUS"
+
+            if [ "$STATUS" -eq 200 ]; then
+              echo "Health check passed!"
+              exit 0
+            fi
+            sleep 10
+          done
+
+          echo "Health check failed after 5 attempts"
+          exit 1
+
+  # ----------------------------------------------------------
+  # JOB 4: Deploy su Production
+  # Parte solo dopo l'approval manuale (configurato in
+  # Settings > Environments > production > Required reviewers).
+  # ----------------------------------------------------------
+  deploy-production:
+    name: Deploy → Production
+    runs-on: ubuntu-latest
+    needs: [build, smoke-test-staging]
+    environment:
+      name: production
+      url: https://${{ vars.AZURE_WEBAPP_NAME_PROD }}.azurewebsites.net
+
+    steps:
+      - name: Download deployment artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: app-publish-${{ needs.build.outputs.app-version }}
+          path: ./publish
+
+      - name: Deploy to Azure App Service (Production)
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: ${{ vars.AZURE_WEBAPP_NAME_PROD }}
+          publish-profile: ${{ secrets.AZURE_WEBAPP_PUBLISH_PROFILE_PROD }}
+          package: ./publish
+
+      - name: Health check on Production
+        run: |
+          URL="https://${{ vars.AZURE_WEBAPP_NAME_PROD }}.azurewebsites.net/health"
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$URL")
+          echo "Production health check — HTTP $STATUS"
+          [ "$STATUS" -eq 200 ] || exit 1
+
+      - name: Create deployment summary
+        run: |
+          echo "## ✅ Deploy completato" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Campo | Valore |" >> $GITHUB_STEP_SUMMARY
+          echo "|---|---|" >> $GITHUB_STEP_SUMMARY
+          echo "| Versione | ${{ needs.build.outputs.app-version }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Ambiente | Production |" >> $GITHUB_STEP_SUMMARY
+          echo "| Commit | ${{ github.sha }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Autore | ${{ github.actor }} |" >> $GITHUB_STEP_SUMMARY
