@@ -28,6 +28,7 @@ env:
   DOTNET_VERSION: '10.x'
   DOTNET_NOLOGO: true           # Niente ASCII art di .NET nell'output
   DOTNET_CLI_TELEMETRY_OPTOUT: true # Privacy: disabilita telemetria
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   # ----------------------------------------------------------
